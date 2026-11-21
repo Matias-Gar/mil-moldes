@@ -112,7 +112,7 @@ export default function EditarCatalogo() {
           ...prev,
           [productKey]: {
             ...prev[productKey],
-            variantes: [...current, { color: '', talla: '', stock: 0, stock_decimal: 0, sku: '' }],
+            variantes: [...current, { color: '', stock: 0, stock_decimal: 0, sku: '' }],
           },
         };
       });
@@ -286,7 +286,7 @@ export default function EditarCatalogo() {
       // La edición general solo modifica datos descriptivos. El inventario y los
       // identificadores históricos se gestionan en flujos dedicados.
       let variantsQuery = supabase.from("producto_variantes")
-        .select("id, producto_id, color, talla, stock, stock_decimal, sku, precio, imagen_url, activo")
+        .select("id, producto_id, color, stock, stock_decimal, sku, precio, imagen_url, activo")
         .eq("producto_id", productoActual.user_id);
       if (activeSucursalId) variantsQuery = variantsQuery.eq("sucursal_id", activeSucursalId);
       const { data: variantesBD, error: variantsReadError } = await fetchCompleteQuery(variantsQuery);
@@ -360,7 +360,6 @@ export default function EditarCatalogo() {
           // Actualizar
           let variantUpdate = supabase.from("producto_variantes").update({
             color: v.color,
-            talla: v.talla,
             precio: parseDecimalInput(v.precio, null),
             imagen_url: v.imagen_url,
             activo: v.activo !== undefined ? v.activo : true,
@@ -373,7 +372,6 @@ export default function EditarCatalogo() {
             producto_id: productoActual.user_id,
             sucursal_id: activeSucursalId || null,
             color: v.color,
-            talla: v.talla,
             stock: 0,
             stock_decimal: 0,
             stock_inicial: 0,
