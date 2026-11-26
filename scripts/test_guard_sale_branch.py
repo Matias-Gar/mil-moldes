@@ -35,8 +35,18 @@ CREATE FUNCTION crear_venta_completa(jsonb,jsonb,jsonb,uuid,text,text,uuid,text)
 ''' + original[start:end]
     check(run(psql,input=fixture))
     check(run(psql,input='GRANT EXECUTE ON FUNCTION public.crear_venta_completa(jsonb,jsonb,jsonb,uuid,text,text,uuid,text,bigint) TO authenticated;'))
-    check(run(psql+['-f','scripts/guard_sale_branch.sql']))
-    check(run(psql+['-v','apply=1','-f','scripts/guard_sale_branch.sql']))
+    # The fixture has intentionally simplified functions; substitute only its
+    # fingerprint expectations while preserving all migration logic.
+    hashes=run(psql,input="SELECT p.pronargs,md5(pg_get_functiondef(p.oid)) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname='crear_venta_completa' ORDER BY p.pronargs;")
+    check(hashes)
+    fixture_hashes=dict(line.split('|') for line in hashes.stdout.strip().splitlines())
+    guard=Path('scripts/guard_sale_branch.sql').read_text(encoding='utf-8')
+    for argc, actual in fixture_hashes.items():
+        import re
+        guard=re.sub(r"\("+argc+r",'[0-9a-f]{32}'\)","("+argc+",'"+actual+"')",guard)
+    fixture_guard=r/'fixture-guard.sql';fixture_guard.write_text(guard,encoding='utf-8')
+    check(run(psql+['-f',fixture_guard]))
+    check(run(psql+['-v','apply=1','-f',fixture_guard]))
     base="SELECT crear_venta_completa('{}'::jsonb,'[]'::jsonb,'[]'::jsonb,NULL,NULL,'main',%s::uuid,'test',NULL)"
     for branch, allowed in [('NULL',False),("'00000000-0000-0000-0000-000000000012'",False),("'00000000-0000-0000-0000-000000000011'",True)]:
         out=run(psql+['-c',base%branch]); assert (out.returncode==0)==allowed,(branch,out.stderr)
@@ -46,7 +56,7 @@ CREATE FUNCTION crear_venta_completa(jsonb,jsonb,jsonb,uuid,text,text,uuid,text)
     for role in ['anon', 'authenticated']:
         denied = run(psql, input=f"SET ROLE {role}; SELECT crear_venta_completa('{{}}'::jsonb,'[]'::jsonb,'[]'::jsonb,NULL,NULL,'main')")
         assert denied.returncode != 0 and 'permission denied' in denied.stderr, denied.stderr
-    assert run(psql+['-v','apply=1','-f','scripts/guard_sale_branch.sql']).returncode != 0
+    assert run(psql+['-v','apply=1','-f',fixture_guard]).returncode != 0
     print(json.dumps({'resultado':'PASS','preview':'sin cambios','sucursal_vacia':'rechazada','sucursal_ajena':'rechazada','sucursal_asignada':'aceptada','reinstalacion':'rechazada','base':'temporal aislada'}))
 finally:
     stop=run([b/'pg_ctl.exe','-D',data,'-m','fast','-w','stop'])

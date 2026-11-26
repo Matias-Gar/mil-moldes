@@ -11,6 +11,19 @@ DECLARE
   definition text;
 BEGIN
   IF fn IS NULL THEN RAISE EXCEPTION 'Sale entry point missing'; END IF;
+  IF EXISTS (
+    SELECT 1 FROM (VALUES
+      (6,'e0f77ccc7e386d9ce6e0007bc43d9e38'),
+      (7,'e33b292ce290a287d5e598857a8adbb0'),
+      (8,'bb0b245c8513e6422676014bb824341d'),
+      (9,'70a2b2c67a2be70350245a6b13802794')
+    ) AS expected(argc,hash)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+      WHERE n.nspname='public' AND p.proname='crear_venta_completa'
+        AND p.pronargs=expected.argc AND md5(pg_get_functiondef(p.oid))=expected.hash
+    )
+  ) THEN RAISE EXCEPTION 'Sale functions differ from the reviewed database snapshot'; END IF;
   SELECT pg_get_functiondef(fn) INTO definition;
   IF position('MIL_MOLDES_SALE_BRANCH_GUARD_V1' in definition) > 0 THEN
     RAISE EXCEPTION 'Branch guard already installed';
@@ -45,6 +58,22 @@ DECLARE
 BEGIN
   SELECT replace(pg_get_functiondef(fn), E'\r\n', E'\n') INTO definition;
   IF position(marker in definition)=0 THEN RAISE EXCEPTION 'Sale definition changed during audit'; END IF;
+  IF position($old$    if coalesce(v_order.estado,case when v_order.confirmado_pago then 'confirmado' else 'pendiente' end)<>'pendiente' then$old$ IN definition)=0 THEN
+    RAISE EXCEPTION 'Order retry definition differs from reviewed version';
+  END IF;
+  definition := replace(definition,
+    $old$    if coalesce(v_order.estado,case when v_order.confirmado_pago then 'confirmado' else 'pendiente' end)<>'pendiente' then$old$,
+    $retry$    if v_order.venta_id is not null and exists (
+      select 1 from public.inventory_idempotency i
+      where i.key=p_idempotency_key||':pedido:'||p_pedido_id::text
+        and i.operation='crear_venta' and i.usuario_id=auth.uid()
+        and i.response->>'id'=v_order.venta_id::text
+    ) then
+      v_result:=public.crear_venta_completa(p_venta,p_items,p_pagos,p_usuario_id,p_usuario_email,p_cashbox_id,p_sucursal_id,
+        p_idempotency_key||':pedido:'||p_pedido_id::text);
+      return v_result||jsonb_build_object('pedido_id',p_pedido_id);
+    end if;
+    if coalesce(v_order.estado,case when v_order.confirmado_pago then 'confirmado' else 'pendiente' end)<>'pendiente' then$retry$);
   EXECUTE replace(definition,marker,replacement);
 END $install$;
 -- Solo se restringe la ejecuci?n directa de las funciones internas de venta.
