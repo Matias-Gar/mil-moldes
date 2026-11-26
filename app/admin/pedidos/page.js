@@ -20,7 +20,7 @@ export default function PedidosPage() {
   async function fetchCarritos() {
     let query = supabase
       .from("carritos_pendientes")
-      .select("id, cliente_nombre, cliente_telefono, usuario_email, productos, fecha, confirmado_pago, estado, venta_id")
+      .select("id, sucursal_id, cliente_nombre, cliente_telefono, usuario_email, productos, fecha, confirmado_pago, estado, venta_id")
       .eq("estado", "pendiente")
       .order("fecha", { ascending: false });
     if (activeSucursalId) query = query.eq("sucursal_id", activeSucursalId);

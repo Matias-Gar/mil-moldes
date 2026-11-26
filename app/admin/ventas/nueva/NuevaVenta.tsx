@@ -175,7 +175,7 @@ function getSaleBaseQuantity(
 
 export default function NuevaVenta() {
   // hooks
-  const { activeSucursalId } = useSucursalActiva();
+  const { activeSucursalId, activeSucursal, loading: sucursalLoading, error: sucursalError, setActiveSucursalId, reloadSucursales } = useSucursalActiva();
   const { cliente, cambiarCampo, buscarPorCarnet, guardar, buscarEmailHistorico } = useCliente(activeSucursalId);
   const { promociones } = usePromociones(activeSucursalId);
   const { packs } = usePacks(activeSucursalId) as { packs: Pack[] };
@@ -202,6 +202,12 @@ export default function NuevaVenta() {
     fetchProductos,
     searchProductos
   } = useProductos(false, activeSucursalId); // no incluir precio de compra para vendedores
+
+  const cartBranchRef = useRef<string | null>(null);
+  if (carrito.length === 0) cartBranchRef.current = null;
+  else if (!cartBranchRef.current && activeSucursalId) cartBranchRef.current = activeSucursalId;
+  const branchMismatch = Boolean(cartBranchRef.current && cartBranchRef.current !== activeSucursalId);
+  const branchReady = Boolean(!sucursalLoading && !sucursalError && activeSucursalId && activeSucursal && !branchMismatch);
 
   const [busqueda, setBusqueda] = React.useState('');
   const [showSuggestions, setShowSuggestions] = React.useState(false);
@@ -251,14 +257,17 @@ export default function NuevaVenta() {
 
   // Carga robusta: siempre consulta productos y packs desde la base de datos
   React.useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || !branchReady) return;
     const pedido = sessionStorage.getItem('pedido_a_efectivizar');
     if (!pedido) return;
     (async () => {
       try {
         const pedidoObj = JSON.parse(pedido);
         if (!Array.isArray(pedidoObj.productos)) return;
-        setPedidoPendienteId(pedidoObj.id || null);
+        if (pedidoObj.sucursal_id && String(pedidoObj.sucursal_id) !== String(activeSucursalId)) {
+          showToast('El pedido pertenece a otra sucursal. Cambia a la sucursal del pedido.', 'error');
+          return;
+        }
         // Agrupar productos por producto_id, variante_id y color
         const grouped: { [key: string]: any } = {};
         for (const p of pedidoObj.productos) {
@@ -431,10 +440,10 @@ export default function NuevaVenta() {
         const errores = carritoReconstruido.filter(i => i.error);
         if (errores.length > 0) {
           showToast('Error: Hay productos o packs que ya no existen en la base de datos. Corrige el pedido antes de continuar.', 'error');
-          setCarrito([]);
-        } else {
-          setCarrito(carritoReconstruido);
+          return;
         }
+        setPedidoPendienteId(pedidoObj.id || null);
+        setCarrito(carritoReconstruido);
 
         // Cargar datos de cliente si existen
         if (pedidoObj.cliente_nombre) cambiarCampo('nombre', pedidoObj.cliente_nombre);
@@ -451,13 +460,13 @@ export default function NuevaVenta() {
           errorMsg = String(e);
         }
         showToast('Error cargando pedido: ' + errorMsg, 'error');
-        setCarrito([]);
+        return;
       }
       sessionStorage.removeItem('pedido_a_efectivizar');
     })();
     // Solo dependencias estables para evitar warning de React
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [setCarrito, cambiarCampo]);
+  }, [setCarrito, cambiarCampo, branchReady, activeSucursalId]);
 
   // shortcuts
   useEffect(() => {
@@ -569,6 +578,7 @@ export default function NuevaVenta() {
 
   // Escaneo: si el producto está en un pack, ofrecer opción de agregar pack o individual
   const procesarCodigo = useCallback(async (codigo: string) => {
+    if (!branchReady) return false;
     const normalizeCode = (value: unknown) => String(value ?? '').replace(/\D/g, '');
     const matchesBarcode = (input: string, stored: unknown) => {
       const a = normalizeCode(input);
@@ -663,9 +673,10 @@ export default function NuevaVenta() {
     setScanFeedback(true);
     setTimeout(() => setScanFeedback(false), 200);
     return true;
-  }, [productos, agregar, searchProductos, packs]);
+  }, [productos, agregar, searchProductos, packs, branchReady]);
 
   const handleBuscadorSubmit = useCallback(async () => {
+    if (!branchReady) return;
     const raw = busqueda.trim();
     if (!raw) {
       await searchProductos('');
@@ -704,7 +715,7 @@ export default function NuevaVenta() {
     });
     setPackResults(filteredPacks);
     setShowSuggestions(true);
-  }, [busqueda, procesarCodigo, searchProductos, packs]);
+  }, [busqueda, procesarCodigo, searchProductos, packs, branchReady]);
 
   // detector de scanner real (teclado rápido + ENTER)
   useEffect(() => {
@@ -818,6 +829,7 @@ export default function NuevaVenta() {
 
   const efectivizarVenta = useCallback(async () => {
       // ...existing code...
+    if (!branchReady) { showToast('Confirma la sucursal antes de registrar la venta.', 'error'); return; }
     if (carrito.length === 0) { showToast('El carrito esta vacio', 'error'); return; }
     if (!pagos[0].metodo || pagos[0].monto <= 0) { showToast('Selecciona al menos un método de pago y monto', 'error'); return; }
     if (mostrarSegundoPago && (!pagos[1].metodo || pagos[1].monto <= 0)) { showToast('Completa el segundo método de pago y monto', 'error'); return; }
@@ -1061,9 +1073,18 @@ export default function NuevaVenta() {
       showToast('Error al crear venta: ' + errorMessage, 'error');
       setEfectivizando(false);
     }
-  }, [carrito, cliente, pagos, cambio, totalCobrar, subtotal, totalDescuento, packs, setCarrito, cambiarCampo, envio, comision, publicidad, rebajas, impuestosCalculados, cobrarImpuestos, registrarIngresoEnCaja, pedidoPendienteId, activeSucursalId]);
+  }, [carrito, cliente, pagos, cambio, totalCobrar, subtotal, totalDescuento, packs, setCarrito, cambiarCampo, envio, comision, publicidad, rebajas, impuestosCalculados, cobrarImpuestos, registrarIngresoEnCaja, pedidoPendienteId, activeSucursalId, branchReady]);
 
   // ...continued building UI mostly replicates previous layout using components
+
+  if (!branchReady) return (
+    <div role="alert" className="m-6 rounded border border-amber-400 bg-amber-50 p-5 text-amber-950">
+      <p className="font-bold">{branchMismatch ? 'La venta pertenece a otra sucursal.' : sucursalLoading ? 'Cargando sucursal asignada...' : 'No se pudo confirmar la sucursal.'}</p>
+      <p>{branchMismatch ? 'El carrito se conserva. Regresa a la sucursal original para continuar la venta.' : 'La venta estar? disponible cuando se confirme la sucursal.'}</p>
+      {branchMismatch && cartBranchRef.current && <button type="button" className="mt-3 rounded bg-gray-900 px-3 py-2 text-white" onClick={() => (setActiveSucursalId as (id: string) => void)(cartBranchRef.current!)}>Volver a la sucursal de la venta</button>}
+      {!branchMismatch && !sucursalLoading && <button type="button" className="mt-3 rounded bg-gray-900 px-3 py-2 text-white" onClick={reloadSucursales}>Reintentar</button>}
+    </div>
+  );
 
   return (
     <div className="min-h-screen w-full flex flex-col items-center justify-start py-8 px-2 sm:px-4 bg-gradient-to-br from-gray-100 to-gray-300">
@@ -1191,7 +1212,7 @@ export default function NuevaVenta() {
             onAdd={agregar}
             showSuggestions={showSuggestions}
             setShowSuggestions={setShowSuggestions}
-            packResults={packResults}
+            packResults={packResults.filter((result) => packs.some((pack) => String(pack.id) === String(result.id)))}
             onAddPack={pack => {
               // Estructura para agregar pack al carrito
               agregar({

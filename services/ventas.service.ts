@@ -33,17 +33,20 @@ export async function crearVentaCompleta(payload: {
   idempotency_key: string;
   pedido_id?: number | string | null;
 }) {
-  return supabase.rpc('crear_venta_completa', {
-    p_venta: payload.venta,
-    p_items: payload.items,
-    p_pagos: payload.pagos || [],
-    p_usuario_id: payload.usuario_id || null,
-    p_usuario_email: payload.usuario_email || null,
-    p_cashbox_id: payload.cashbox_id || 'main',
-    p_sucursal_id: payload.sucursal_id || null,
-    p_idempotency_key: payload.idempotency_key,
-    p_pedido_id: payload.pedido_id || null,
-  });
+  const { data: sessionData } = await supabase.auth.getSession();
+  const token = sessionData?.session?.access_token;
+  if (!token) return { data: null, error: { message: 'Sesion vencida. Inicia sesion y reintenta la misma venta.' } };
+  try {
+    const response = await fetch('/api/admin/ventas/efectivizar', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(payload),
+    });
+    const result = await response.json();
+    return response.ok ? { data: result.data, error: null } : { data: null, error: { message: result.error || 'No se pudo registrar la venta.' } };
+  } catch {
+    return { data: null, error: { message: 'No se pudo confirmar la venta. Reintenta sin cambiar sus datos.' } };
+  }
 }
 
 export async function reducirStockCompleto(payload: {

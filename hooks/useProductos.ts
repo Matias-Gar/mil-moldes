@@ -1,5 +1,5 @@
 import { fetchCompleteQuery } from "../lib/supabasePagination.js";
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/SupabaseClient';
 
 interface Producto {
@@ -213,6 +213,14 @@ async function enriquecerUnidades(productos: Producto[], sucursalId?: string) {
 }
 
 export function useProductos(_includeCost = false, sucursalId?: string) {
+  const branchRef = useRef(sucursalId);
+  // Keep asynchronous responses scoped to the branch from the latest render.
+  // eslint-disable-next-line react-hooks/refs
+  branchRef.current = sucursalId;
+  const searchSequence = useRef(0);
+  const catalogSequence = useRef(0);
+  const [catalogBranch, setCatalogBranch] = useState<string | undefined>();
+  const [resultsBranch, setResultsBranch] = useState<string | undefined>();
   const [productos, setProductos] = useState<Producto[]>([]);
   const [imagenes, setImagenes] = useState<Record<string, string[]>>({});
   const [searchResults, setSearchResults] = useState<Producto[]>([]);
@@ -235,6 +243,8 @@ export function useProductos(_includeCost = false, sucursalId?: string) {
   }, [sucursalId]);
 
   const fetchProductos = useCallback(async () => {
+    const request = ++catalogSequence.current;
+    if (!sucursalId) { setProductos([]); setImagenes({}); setLoading(false); return; }
     const selectFields = 'producto_id, nombre, precio_base, stock_total, codigo_barra, categoria, category_id, variantes';
     try {
       const data = await fetchAllCatalogRows(selectFields, sucursalId);
@@ -260,10 +270,13 @@ export function useProductos(_includeCost = false, sucursalId?: string) {
           })
         : [];
       const productosData = await enriquecerUnidades(productosBase, sucursalId);
+      if (request !== catalogSequence.current || branchRef.current !== sucursalId) return;
+      setCatalogBranch(sucursalId);
       setProductos(productosData);
       const ids = productosData.map(p => p.user_id).filter(Boolean);
       await loadImages(ids, true);
     } catch {
+      if (request !== catalogSequence.current || branchRef.current !== sucursalId) return;
       setProductos([]);
       setImagenes({});
     }
@@ -271,6 +284,8 @@ export function useProductos(_includeCost = false, sucursalId?: string) {
   }, [sucursalId, loadImages]);
 
   const searchProductos = useCallback(async (q: string) => {
+    const request = ++searchSequence.current;
+    if (!sucursalId) { setSearchResults([]); setSearchLoading(false); return [] as Producto[]; }
     setSearchLoading(true);
     try {
       const term = q.trim();
@@ -421,6 +436,8 @@ export function useProductos(_includeCost = false, sucursalId?: string) {
         resultados = await enriquecerUnidades(productosEncontrados, sucursalId);
       }
 
+      if (request !== searchSequence.current || branchRef.current !== sucursalId) return [] as Producto[];
+      setResultsBranch(sucursalId);
       setSearchResults(resultados);
       // cargar imágenes para resultados
       const ids = resultados.map(r => r.user_id).filter(Boolean);
@@ -428,22 +445,27 @@ export function useProductos(_includeCost = false, sucursalId?: string) {
       return resultados;
     } catch (e) {
       // console.error('searchProductos error', e);
-      setSearchResults([]);
+      if (request === searchSequence.current && branchRef.current === sucursalId) setSearchResults([]);
       return [] as Producto[];
     } finally {
-      setSearchLoading(false);
+      if (request === searchSequence.current && branchRef.current === sucursalId) setSearchLoading(false);
     }
   }, [sucursalId, loadImages]);
 
   useEffect(() => {
+    searchSequence.current++;
+    // Clear visible suggestions immediately after a branch changes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSearchResults([]);
+    setSearchLoading(false);
     fetchProductos();
   }, [fetchProductos]);
 
   return {
-    productos,
+    productos: sucursalId && catalogBranch === sucursalId ? productos : [],
     imagenes,
     imageError,
-    searchResults,
+    searchResults: sucursalId && resultsBranch === sucursalId ? searchResults : [],
     loading,
     searchLoading,
     fetchProductos,
